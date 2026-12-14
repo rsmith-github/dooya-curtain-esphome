@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Glyph Toy preview image: 25x25 matrix showing roller blind visualization -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="25dp"
+    android:height="25dp"
+    android:viewportWidth="25"
+    android:viewportHeight="25">
+    
+    <!-- Background -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M0,0h25v25H0z" />
+    
+    <!-- Roller bar at top -->
+    <path
+        android:fillColor="#BBBBBB"
+        android:pathData="M2,0h21v3H2z" />
+    
+    <!-- Shade hanging down (partially open - about 60% down) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M2,3h21v12H2z" />
+    
+    <!-- Bottom edge of shade -->
+    <path
+        android:fillColor="#BBBBBB"
+        android:pathData="M2,14h21v1H2z" />
+    
+</vector>

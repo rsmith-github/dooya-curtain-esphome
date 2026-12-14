@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Curtain Control</string>
+    <string name="toy_name">Curtain Control</string>
+    <string name="toy_summary">Control your curtains with the Glyph Button</string>
+</resources>
