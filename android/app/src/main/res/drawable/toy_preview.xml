@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 
+    Toy preview image for Glyph Toys manager.
+    Shows a simplified curtain icon representing the curtain control toy.
+    25x25 grid for Phone (3) Glyph Matrix preview.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="25dp"
+    android:height="25dp"
+    android:viewportWidth="25"
+    android:viewportHeight="25">
+    
+    <!-- Window frame top -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M0,0h25v2H0z"/>
+    
+    <!-- Window frame bottom -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M0,23h25v2H0z"/>
+    
+    <!-- Left curtain panel -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M0,2h10v21H0z"/>
+    
+    <!-- Left curtain texture lines -->
+    <path
+        android:fillColor="#AAAAAA"
+        android:pathData="M2,2v21M5,2v21M8,2v21"/>
+    
+    <!-- Right curtain panel -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M15,2h10v21H15z"/>
+    
+    <!-- Right curtain texture lines -->
+    <path
+        android:fillColor="#AAAAAA"
+        android:pathData="M17,2v21M20,2v21M23,2v21"/>
+    
+</vector>

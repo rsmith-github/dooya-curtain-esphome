@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Glyph Curtain</string>
+    <string name="toy_name">Curtain Control</string>
+    <string name="toy_summary">Control home curtains via MQTT. Long press to toggle open/close.</string>
+    
+    <!-- Settings -->
+    <string name="settings_title">MQTT Settings</string>
+    <string name="mqtt_host_label">MQTT Broker Host</string>
+    <string name="mqtt_host_hint">e.g., broker.example.com</string>
+    <string name="mqtt_port_label">Port</string>
+    <string name="mqtt_username_label">Username</string>
+    <string name="mqtt_username_hint">Your MQTT username</string>
+    <string name="mqtt_password_label">Password</string>
+    <string name="mqtt_password_hint">Your MQTT password</string>
+    <string name="save_settings">Save</string>
+    <string name="settings_saved">Settings saved</string>
+    <string name="settings_error">Please fill in all fields</string>
+    
+    <!-- Main UI -->
+    <string name="curtain_status">Curtain Status</string>
+    <string name="connection_status">Connection</string>
+    <string name="status_online">Online</string>
+    <string name="status_offline">Offline</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="position_label">Position</string>
+    <string name="position_unknown">Unknown</string>
+    <string name="position_format">%d%%</string>
+    <string name="movement_stopped">Stopped</string>
+    <string name="movement_opening">Opening…</string>
+    <string name="movement_closing">Closing…</string>
+    <string name="btn_open">Open</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_close">Close</string>
+    <string name="configure_mqtt">Configure MQTT</string>
+    <string name="mqtt_not_configured">MQTT credentials not configured</string>
+    
+    <!-- Notifications -->
+    <string name="notification_channel_name">Curtain Service</string>
+    <string name="notification_channel_description">Notifications for curtain control service</string>
+</resources>

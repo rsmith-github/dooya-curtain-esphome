@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Nothing-inspired dark theme -->
+    <color name="primary">#D4AF37</color>
+    <color name="primary_dark">#B8960C</color>
+    <color name="accent">#4A9079</color>
+    
+    <color name="surface">#0A0A0A</color>
+    <color name="surface_elevated">#1A1A1A</color>
+    <color name="surface_card">#141414</color>
+    
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#B3B3B3</color>
+    
+    <color name="success">#4CAF50</color>
+    <color name="warning">#FF9800</color>
+    <color name="error">#F44336</color>
+    
+    <!-- Glyph LED color (white) -->
+    <color name="glyph_led">#FFFFFF</color>
+    <color name="glyph_led_dim">#666666</color>
+    <color name="glyph_off">#000000</color>
+</resources>

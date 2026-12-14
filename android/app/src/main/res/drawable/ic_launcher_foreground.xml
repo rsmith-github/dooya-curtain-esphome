@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    
+    <!-- Background circle -->
+    <path
+        android:fillColor="#D4AF37"
+        android:pathData="M54,54m-40,0a40,40 0,1 1,80 0a40,40 0,1 1,-80 0"/>
+    
+    <!-- Window frame -->
+    <path
+        android:fillColor="#0A0A0A"
+        android:pathData="M24,30h60v48H24z"/>
+    
+    <!-- Left curtain -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,32h22v44H26z"/>
+    
+    <!-- Right curtain -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M60,32h22v44H60z"/>
+    
+    <!-- Curtain texture - left -->
+    <path
+        android:strokeColor="#B3B3B3"
+        android:strokeWidth="1"
+        android:pathData="M32,32v44M38,32v44M44,32v44"/>
+    
+    <!-- Curtain texture - right -->
+    <path
+        android:strokeColor="#B3B3B3"
+        android:strokeWidth="1"
+        android:pathData="M66,32v44M72,32v44M78,32v44"/>
+    
+</vector>
