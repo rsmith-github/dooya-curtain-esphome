@@ -27,3 +27,12 @@ Desktop.ini
 .idea/
 *.swp
 *.swo
+
+# Android
+android/local.properties
+android/.gradle/
+android/app/build/
+android/build/
+android/.idea/
+*.apk
+*.aab
