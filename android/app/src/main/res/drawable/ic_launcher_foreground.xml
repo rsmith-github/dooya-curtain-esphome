@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    
+    <!-- Curtain icon centered in adaptive icon safe zone -->
+    <group
+        android:translateX="30"
+        android:translateY="30">
+        
+        <!-- Curtain rod -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M0,8h48v4H0z" />
+        
+        <!-- Left curtain panel -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M0,12h16v36H0z" />
+        
+        <!-- Right curtain panel -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M32,12h16v36h-16z" />
+        
+    </group>
+</vector>
