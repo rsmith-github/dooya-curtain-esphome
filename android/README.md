@@ -1,21 +1,23 @@
-# Curtain Control Glyph Toy
+# Roller Blind Control Glyph Toy
 
-A Nothing Phone (3) Glyph Toy for controlling Dooya curtains via MQTT.
+A Nothing Phone (3) Glyph Toy for controlling Dooya roller blinds via MQTT.
 
 ## Features
 
-- **Glyph Matrix Display**: Shows curtain position visually on the rear LED matrix
-  - Two-panel curtain visualization with gap proportional to openness
-  - Animated panels sliding during movement (~40s full travel)
+- **Glyph Matrix Display**: Shows blind position visually on the rear LED matrix
+  - Vertical roller blind visualization: shade hangs from roller at top
+  - Open (100%) = rolled up, just the roller bar visible at top
+  - Closed (0%) = shade fully down, fills to bottom
+  - Animated shade edge rolling up/down during movement (~40s full travel)
   - Pulsing standby icon when position is unknown
   - Error/disconnected icon when broker is unreachable
   
 - **Glyph Button Control**:
   - Short press: Cycle through Glyph Toys (Nothing OS behavior)
-  - Long press: Toggle curtain control using smart logic:
+  - Long press: Toggle blind control using smart logic:
     - If moving → STOP
-    - If position < 50% → OPEN
-    - If position > 50% → CLOSE
+    - If position < 50% → OPEN (roll up)
+    - If position > 50% → CLOSE (roll down)
     - If position = 50% → OPEN
     - If position unknown → OPEN
 
@@ -58,7 +60,7 @@ Create a dedicated MQTT user for the phone in [EMQX Cloud Console](https://cloud
 
 ```
 # Required ACL permissions for the phone user:
-# Subscribe to curtain state topics
+# Subscribe to blind state topics
 dooya/curtain/#    subscribe
 
 # Publish to command topic
@@ -73,7 +75,7 @@ Minimal ACL (restrictive):
 
 | Topic | Direction | Payload | Description |
 |-------|-----------|---------|-------------|
-| `dooya/curtain/command` | Publish | `OPEN`, `STOP`, `CLOSE` | Send curtain commands |
+| `dooya/curtain/command` | Publish | `OPEN`, `STOP`, `CLOSE` | Send blind commands |
 | `dooya/curtain/availability` | Subscribe | `online`, `offline` | ESP32 device status |
 | `dooya/curtain/position` | Subscribe | `0`-`100` | Current position (%) |
 | `dooya/curtain/position_known` | Subscribe | `true`, `false` | Position confidence |
@@ -107,6 +109,13 @@ cd android
 - Uses Nothing's GlyphMatrix SDK 2.0
 - Device identifier: `Glyph.DEVICE_23112` (Phone 3)
 - Matrix size: 25x25 LEDs
+
+### Roller Blind Visualization
+- Shade area represents the blind material (lit LEDs)
+- Roller bar always visible at top
+- Bottom edge of shade indicates current position
+- Opening: shade rolls up (edge moves up)
+- Closing: shade rolls down (edge moves down)
 
 ### Security
 - Credentials stored using Android EncryptedSharedPreferences

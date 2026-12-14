@@ -9,8 +9,12 @@ import com.curtainglyph.model.CurtainState
 import com.curtainglyph.mqtt.CurtainMqttClient
 
 /**
- * Generates Glyph Matrix frames for curtain visualization.
+ * Generates Glyph Matrix frames for roller blind visualization.
  * The Phone (3) has a 25x25 LED matrix.
+ *
+ * Roller blind orientation:
+ * - Open (100%) = blind rolled up, just a thin bar at top
+ * - Closed (0%) = blind fully down, shade fills to bottom
  */
 class GlyphAnimator(private val context: Context) {
 
@@ -33,11 +37,15 @@ class GlyphAnimator(private val context: Context) {
         const val TRAVEL_TIME_MS = 40_000L
         const val PULSE_PERIOD_MS = 2000L
         const val FLASH_DURATION_MS = 300L
+
+        // Roller blind dimensions
+        const val ROLLER_HEIGHT = 3  // Height of the roller bar at top
+        const val SIDE_MARGIN = 2    // Margin on left/right sides
     }
 
     /**
-     * Creates a bitmap showing current curtain state.
-     * Two vertical panels with a gap proportional to openness.
+     * Creates a bitmap showing current roller blind state.
+     * Shade hangs from top, bottom edge at current position.
      */
     fun createCurtainFrame(state: CurtainState, connectionState: CurtainMqttClient.ConnectionState): Bitmap {
         val bitmap = Bitmap.createBitmap(MATRIX_SIZE, MATRIX_SIZE, Bitmap.Config.ARGB_8888)
@@ -56,7 +64,7 @@ class GlyphAnimator(private val context: Context) {
                 drawStandbyIcon(canvas, System.currentTimeMillis())
             }
             else -> {
-                drawCurtainPanels(canvas, state.position)
+                drawRollerBlind(canvas, state.position)
             }
         }
 
@@ -64,8 +72,8 @@ class GlyphAnimator(private val context: Context) {
     }
 
     /**
-     * Creates an animated frame for when curtains are moving.
-     * Animates the panels sliding apart/together based on movement direction.
+     * Creates an animated frame for when blinds are moving.
+     * Animates the shade edge rolling up/down based on movement direction.
      */
     fun createMovingFrame(
         state: CurtainState,
@@ -88,10 +96,10 @@ class GlyphAnimator(private val context: Context) {
         }
 
         val animatedPosition = startPosition + ((targetPosition - startPosition) * progress).toInt()
-        drawCurtainPanels(canvas, animatedPosition.coerceIn(0, 100))
+        drawRollerBlind(canvas, animatedPosition.coerceIn(0, 100))
 
         // Add movement indicator arrows
-        drawMovementIndicator(canvas, state.movement)
+        drawMovementIndicator(canvas, state.movement, animatedPosition)
 
         return bitmap
     }
@@ -110,64 +118,85 @@ class GlyphAnimator(private val context: Context) {
     }
 
     /**
-     * Draws two curtain panels with a gap proportional to openness.
-     * 0% = panels meet in middle (closed)
-     * 100% = panels at edges (fully open)
+     * Draws a roller blind with shade hanging from top.
+     * 0% (closed) = shade extends to bottom
+     * 100% (open) = shade rolled up, just the roller bar visible
+     *
+     * The shade area represents the blind material blocking light.
      */
-    private fun drawCurtainPanels(canvas: Canvas, openPercent: Int) {
-        val halfMatrix = MATRIX_SIZE / 2
-        val maxGap = MATRIX_SIZE - 4 // Leave 2px border on each side
-        val gapWidth = (maxGap * openPercent / 100f).toInt()
-        val halfGap = gapWidth / 2
+    private fun drawRollerBlind(canvas: Canvas, openPercent: Int) {
+        // Calculate shade bottom position
+        // At 0% open (closed): shade goes all the way down
+        // At 100% open: shade is rolled up (just the roller visible)
+        val shadeAreaHeight = MATRIX_SIZE - ROLLER_HEIGHT
+        val shadeBottom = ROLLER_HEIGHT + (shadeAreaHeight * (100 - openPercent) / 100)
 
-        // Left panel (from left edge to center minus half gap)
-        val leftPanelEnd = halfMatrix - halfGap
-        // Right panel (from center plus half gap to right edge)
-        val rightPanelStart = halfMatrix + halfGap
-
-        paint.color = Color.rgb(BRIGHTNESS_HIGH, BRIGHTNESS_HIGH, BRIGHTNESS_HIGH)
-
-        // Draw left panel
-        if (leftPanelEnd > 0) {
-            canvas.drawRect(0f, 2f, leftPanelEnd.toFloat(), (MATRIX_SIZE - 2).toFloat(), paint)
-        }
-
-        // Draw right panel
-        if (rightPanelStart < MATRIX_SIZE) {
-            canvas.drawRect(rightPanelStart.toFloat(), 2f, MATRIX_SIZE.toFloat(), (MATRIX_SIZE - 2).toFloat(), paint)
-        }
-
-        // Draw curtain rod at top
+        // Draw roller bar at top (always visible)
         paint.color = Color.rgb(BRIGHTNESS_MED, BRIGHTNESS_MED, BRIGHTNESS_MED)
-        canvas.drawRect(0f, 0f, MATRIX_SIZE.toFloat(), 2f, paint)
+        canvas.drawRect(
+            SIDE_MARGIN.toFloat(),
+            0f,
+            (MATRIX_SIZE - SIDE_MARGIN).toFloat(),
+            ROLLER_HEIGHT.toFloat(),
+            paint
+        )
+
+        // Draw shade (the blind material hanging down)
+        if (shadeBottom > ROLLER_HEIGHT) {
+            paint.color = Color.rgb(BRIGHTNESS_HIGH, BRIGHTNESS_HIGH, BRIGHTNESS_HIGH)
+            canvas.drawRect(
+                SIDE_MARGIN.toFloat(),
+                ROLLER_HEIGHT.toFloat(),
+                (MATRIX_SIZE - SIDE_MARGIN).toFloat(),
+                shadeBottom.toFloat(),
+                paint
+            )
+
+            // Draw bottom edge/bar of the shade (slightly dimmer)
+            if (shadeBottom < MATRIX_SIZE - 1) {
+                paint.color = Color.rgb(BRIGHTNESS_MED, BRIGHTNESS_MED, BRIGHTNESS_MED)
+                canvas.drawRect(
+                    SIDE_MARGIN.toFloat(),
+                    (shadeBottom - 1).toFloat(),
+                    (MATRIX_SIZE - SIDE_MARGIN).toFloat(),
+                    shadeBottom.toFloat(),
+                    paint
+                )
+            }
+        }
     }
 
     /**
-     * Draws movement indicator arrows.
+     * Draws movement indicator arrows (vertical, pointing up or down).
      */
-    private fun drawMovementIndicator(canvas: Canvas, movement: CurtainState.Movement) {
+    private fun drawMovementIndicator(canvas: Canvas, movement: CurtainState.Movement, position: Int) {
         paint.color = Color.rgb(BRIGHTNESS_DIM, BRIGHTNESS_DIM, BRIGHTNESS_DIM)
         
-        val centerY = MATRIX_SIZE / 2
+        val centerX = MATRIX_SIZE / 2
 
         when (movement) {
             CurtainState.Movement.OPENING -> {
-                // Arrows pointing outward (left arrow on left, right arrow on right)
-                // Left arrow <
-                canvas.drawRect(2f, (centerY - 1).toFloat(), 4f, (centerY + 2).toFloat(), paint)
-                canvas.drawRect(4f, centerY.toFloat(), 5f, (centerY + 1).toFloat(), paint)
-                // Right arrow >
-                canvas.drawRect((MATRIX_SIZE - 4).toFloat(), (centerY - 1).toFloat(), (MATRIX_SIZE - 2).toFloat(), (centerY + 2).toFloat(), paint)
-                canvas.drawRect((MATRIX_SIZE - 5).toFloat(), centerY.toFloat(), (MATRIX_SIZE - 4).toFloat(), (centerY + 1).toFloat(), paint)
+                // Up arrow (rolling up) - draw below the shade if there's room
+                val arrowY = MATRIX_SIZE - 5
+                if (arrowY > ROLLER_HEIGHT + (MATRIX_SIZE - ROLLER_HEIGHT) * (100 - position) / 100 + 2) {
+                    // Arrow pointing up ^
+                    canvas.drawRect((centerX - 1).toFloat(), (arrowY + 2).toFloat(), (centerX + 2).toFloat(), (arrowY + 4).toFloat(), paint)
+                    canvas.drawRect((centerX).toFloat(), arrowY.toFloat(), (centerX + 1).toFloat(), (arrowY + 3).toFloat(), paint)
+                    canvas.drawRect((centerX - 2).toFloat(), (arrowY + 1).toFloat(), (centerX - 1).toFloat(), (arrowY + 2).toFloat(), paint)
+                    canvas.drawRect((centerX + 2).toFloat(), (arrowY + 1).toFloat(), (centerX + 3).toFloat(), (arrowY + 2).toFloat(), paint)
+                }
             }
             CurtainState.Movement.CLOSING -> {
-                // Arrows pointing inward
-                // Right arrow on left side >
-                canvas.drawRect(2f, (centerY - 1).toFloat(), 4f, (centerY + 2).toFloat(), paint)
-                canvas.drawRect(4f, centerY.toFloat(), 5f, (centerY + 1).toFloat(), paint)
-                // Left arrow on right side <
-                canvas.drawRect((MATRIX_SIZE - 4).toFloat(), (centerY - 1).toFloat(), (MATRIX_SIZE - 2).toFloat(), (centerY + 2).toFloat(), paint)
-                canvas.drawRect((MATRIX_SIZE - 5).toFloat(), centerY.toFloat(), (MATRIX_SIZE - 4).toFloat(), (centerY + 1).toFloat(), paint)
+                // Down arrow (rolling down) - draw below the shade edge
+                val shadeBottom = ROLLER_HEIGHT + (MATRIX_SIZE - ROLLER_HEIGHT) * (100 - position) / 100
+                val arrowY = shadeBottom + 3
+                if (arrowY < MATRIX_SIZE - 3) {
+                    // Arrow pointing down v
+                    canvas.drawRect((centerX - 1).toFloat(), arrowY.toFloat(), (centerX + 2).toFloat(), (arrowY + 2).toFloat(), paint)
+                    canvas.drawRect((centerX).toFloat(), (arrowY + 1).toFloat(), (centerX + 1).toFloat(), (arrowY + 4).toFloat(), paint)
+                    canvas.drawRect((centerX - 2).toFloat(), (arrowY + 2).toFloat(), (centerX - 1).toFloat(), (arrowY + 3).toFloat(), paint)
+                    canvas.drawRect((centerX + 2).toFloat(), (arrowY + 2).toFloat(), (centerX + 3).toFloat(), (arrowY + 3).toFloat(), paint)
+                }
             }
             else -> {}
         }
@@ -175,7 +204,7 @@ class GlyphAnimator(private val context: Context) {
 
     /**
      * Draws a pulsing standby icon when position is unknown.
-     * Resembles a curtain with question marks or pulsing effect.
+     * Shows a half-drawn blind with question mark.
      */
     private fun drawStandbyIcon(canvas: Canvas, currentTime: Long) {
         // Pulsing brightness
@@ -184,20 +213,32 @@ class GlyphAnimator(private val context: Context) {
 
         paint.color = Color.rgb(pulseValue, pulseValue, pulseValue)
 
-        // Draw curtain outline
-        canvas.drawRect(0f, 0f, MATRIX_SIZE.toFloat(), 2f, paint) // rod
-        
-        // Semi-closed curtain shape
-        canvas.drawRect(0f, 2f, 8f, (MATRIX_SIZE - 2).toFloat(), paint)
-        canvas.drawRect((MATRIX_SIZE - 8).toFloat(), 2f, MATRIX_SIZE.toFloat(), (MATRIX_SIZE - 2).toFloat(), paint)
+        // Draw roller bar at top
+        canvas.drawRect(
+            SIDE_MARGIN.toFloat(),
+            0f,
+            (MATRIX_SIZE - SIDE_MARGIN).toFloat(),
+            ROLLER_HEIGHT.toFloat(),
+            paint
+        )
 
-        // Question mark in center
+        // Draw partial shade (about half down)
+        val halfwayDown = MATRIX_SIZE / 2
+        canvas.drawRect(
+            SIDE_MARGIN.toFloat(),
+            ROLLER_HEIGHT.toFloat(),
+            (MATRIX_SIZE - SIDE_MARGIN).toFloat(),
+            halfwayDown.toFloat(),
+            paint
+        )
+
+        // Question mark below the shade
         val qx = MATRIX_SIZE / 2
-        val qy = MATRIX_SIZE / 2
-        canvas.drawRect((qx - 2).toFloat(), (qy - 4).toFloat(), (qx + 2).toFloat(), (qy - 2).toFloat(), paint) // top
-        canvas.drawRect((qx + 1).toFloat(), (qy - 2).toFloat(), (qx + 2).toFloat(), qy.toFloat(), paint) // right
-        canvas.drawRect((qx - 1).toFloat(), qy.toFloat(), (qx + 1).toFloat(), (qy + 2).toFloat(), paint) // middle
-        canvas.drawRect((qx - 1).toFloat(), (qy + 4).toFloat(), (qx + 1).toFloat(), (qy + 5).toFloat(), paint) // dot
+        val qy = halfwayDown + 6
+        canvas.drawRect((qx - 2).toFloat(), (qy - 3).toFloat(), (qx + 2).toFloat(), (qy - 1).toFloat(), paint) // top curve
+        canvas.drawRect((qx + 1).toFloat(), (qy - 1).toFloat(), (qx + 2).toFloat(), (qy + 1).toFloat(), paint) // right side
+        canvas.drawRect((qx - 1).toFloat(), (qy + 1).toFloat(), (qx + 1).toFloat(), (qy + 3).toFloat(), paint) // middle
+        canvas.drawRect((qx - 1).toFloat(), (qy + 5).toFloat(), (qx + 1).toFloat(), (qy + 6).toFloat(), paint) // dot
     }
 
     /**
@@ -217,20 +258,35 @@ class GlyphAnimator(private val context: Context) {
 
     /**
      * Draws an offline icon (device offline but app connected).
+     * Shows a faded roller blind shape with sleep indicator.
      */
     private fun drawOfflineIcon(canvas: Canvas) {
         paint.color = Color.rgb(BRIGHTNESS_DIM, BRIGHTNESS_DIM, BRIGHTNESS_DIM)
 
-        // Draw curtain shape faded
-        canvas.drawRect(0f, 0f, MATRIX_SIZE.toFloat(), 2f, paint)
-        canvas.drawRect(0f, 2f, 6f, (MATRIX_SIZE - 2).toFloat(), paint)
-        canvas.drawRect((MATRIX_SIZE - 6).toFloat(), 2f, MATRIX_SIZE.toFloat(), (MATRIX_SIZE - 2).toFloat(), paint)
+        // Draw roller bar at top (faded)
+        canvas.drawRect(
+            SIDE_MARGIN.toFloat(),
+            0f,
+            (MATRIX_SIZE - SIDE_MARGIN).toFloat(),
+            ROLLER_HEIGHT.toFloat(),
+            paint
+        )
 
-        // Draw "zzz" sleep indicator
+        // Draw partial shade (faded)
+        canvas.drawRect(
+            SIDE_MARGIN.toFloat(),
+            ROLLER_HEIGHT.toFloat(),
+            (MATRIX_SIZE - SIDE_MARGIN).toFloat(),
+            (MATRIX_SIZE * 2 / 3).toFloat(),
+            paint
+        )
+
+        // Draw "zzz" sleep indicator at bottom
         paint.color = Color.rgb(BRIGHTNESS_LOW, BRIGHTNESS_LOW, BRIGHTNESS_LOW)
         val cx = MATRIX_SIZE / 2
-        canvas.drawRect((cx - 3).toFloat(), 10f, (cx + 3).toFloat(), 12f, paint)
-        canvas.drawRect((cx - 2).toFloat(), 13f, (cx + 2).toFloat(), 15f, paint)
-        canvas.drawRect((cx - 1).toFloat(), 16f, (cx + 1).toFloat(), 18f, paint)
+        val zy = MATRIX_SIZE - 8
+        canvas.drawRect((cx - 3).toFloat(), zy.toFloat(), (cx + 3).toFloat(), (zy + 2).toFloat(), paint)
+        canvas.drawRect((cx - 2).toFloat(), (zy + 3).toFloat(), (cx + 2).toFloat(), (zy + 5).toFloat(), paint)
+        canvas.drawRect((cx - 1).toFloat(), (zy + 6).toFloat(), (cx + 1).toFloat(), (zy + 8).toFloat(), paint)
     }
 }

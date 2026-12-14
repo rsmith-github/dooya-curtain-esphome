@@ -5,25 +5,25 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     
-    <!-- Curtain icon centered in adaptive icon safe zone -->
+    <!-- Roller blind icon centered in adaptive icon safe zone -->
     <group
         android:translateX="30"
-        android:translateY="30">
+        android:translateY="26">
         
-        <!-- Curtain rod -->
+        <!-- Roller bar at top -->
         <path
             android:fillColor="#FFFFFF"
-            android:pathData="M0,8h48v4H0z" />
+            android:pathData="M0,0h48v6H0z" />
         
-        <!-- Left curtain panel -->
+        <!-- Shade hanging down -->
         <path
             android:fillColor="#FFFFFF"
-            android:pathData="M0,12h16v36H0z" />
+            android:pathData="M0,6h48v38H0z" />
         
-        <!-- Right curtain panel -->
+        <!-- Bottom edge bar -->
         <path
-            android:fillColor="#FFFFFF"
-            android:pathData="M32,12h16v36h-16z" />
+            android:fillColor="#CCCCCC"
+            android:pathData="M0,42h48v4H0z" />
         
     </group>
 </vector>
