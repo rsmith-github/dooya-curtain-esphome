@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -32,12 +31,15 @@ import kotlinx.coroutines.launch
 /**
  * Glyph Toy Service that displays curtain status on the Glyph Matrix
  * and responds to long-press events to toggle curtain control.
+ * 
+ * Binds to MqttConnectionService while the toy is active (onBind to onUnbind).
+ * No foreground service needed - connection is lifecycle-scoped.
  */
 class CurtainGlyphToyService : LifecycleService() {
 
     private var glyphManager: GlyphMatrixManager? = null
     private var mqttService: MqttConnectionService? = null
-    private var isBound = false
+    private var isMqttBound = false
     
     private var animator: GlyphAnimator? = null
     
@@ -64,7 +66,7 @@ class CurtainGlyphToyService : LifecycleService() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             try {
                 mqttService = (service as MqttConnectionService.LocalBinder).getService()
-                isBound = true
+                isMqttBound = true
                 Log.i(TAG, "MQTT service bound")
                 observeState()
             } catch (e: Exception) {
@@ -74,7 +76,7 @@ class CurtainGlyphToyService : LifecycleService() {
 
         override fun onServiceDisconnected(name: ComponentName?) {
             mqttService = null
-            isBound = false
+            isMqttBound = false
             Log.i(TAG, "MQTT service unbound")
         }
     }
@@ -124,8 +126,8 @@ class CurtainGlyphToyService : LifecycleService() {
             // Initialize Glyph Matrix
             initGlyphManager()
             
-            // Start MQTT service and bind to it
-            startMqttService()
+            // Bind to MQTT service (connects on bind)
+            bindToMqttService()
         } catch (e: Exception) {
             Log.e(TAG, "Error during onBind", e)
         }
@@ -156,15 +158,8 @@ class CurtainGlyphToyService : LifecycleService() {
             }
             glyphManager = null
             
-            // Unbind from MQTT service
-            if (isBound) {
-                try {
-                    unbindService(mqttConnection)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error unbinding MQTT service", e)
-                }
-                isBound = false
-            }
+            // Unbind from MQTT service (disconnects when last client unbinds)
+            unbindFromMqttService()
         } catch (e: Exception) {
             Log.e(TAG, "Error during onUnbind", e)
         }
@@ -181,17 +176,23 @@ class CurtainGlyphToyService : LifecycleService() {
         }
     }
 
-    private fun startMqttService() {
+    private fun bindToMqttService() {
         try {
             val intent = Intent(this, MqttConnectionService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
             bindService(intent, mqttConnection, Context.BIND_AUTO_CREATE)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to start MQTT service", e)
+            Log.e(TAG, "Failed to bind MQTT service", e)
+        }
+    }
+
+    private fun unbindFromMqttService() {
+        if (isMqttBound) {
+            try {
+                unbindService(mqttConnection)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error unbinding MQTT service", e)
+            }
+            isMqttBound = false
         }
     }
 
@@ -227,12 +228,14 @@ class CurtainGlyphToyService : LifecycleService() {
     }
 
     private fun updateGlyphDisplay() {
-        val service = mqttService ?: return
+        val service = mqttService
         val manager = glyphManager ?: return
         val anim = animator ?: return
 
-        val state = service.curtainState.value
-        val connectionState = service.connectionState.value
+        // If MQTT not connected yet, show disconnected state
+        val state = service?.curtainState?.value ?: CurtainState.UNKNOWN
+        val connectionState = service?.connectionState?.value 
+            ?: CurtainMqttClient.ConnectionState.DISCONNECTED
 
         val bitmap: Bitmap = try {
             when {

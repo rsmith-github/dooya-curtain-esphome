@@ -8,13 +8,6 @@
     
     <!-- Glyph Matrix SDK permission -->
     <uses-permission android:name="com.nothing.ketchum.permission.ENABLE" />
-    
-    <!-- Foreground service for MQTT connection -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    
-    <!-- Notifications (required for foreground service on Android 13+) -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".CurtainGlyphApp"
@@ -79,10 +72,9 @@
                 android:value="1" />
         </service>
 
-        <!-- MQTT Connection Service -->
+        <!-- MQTT Connection Service (bound service, no foreground) -->
         <service
             android:name=".mqtt.MqttConnectionService"
-            android:foregroundServiceType="connectedDevice"
             android:exported="false" />
 
         <!-- Network security config for TLS -->

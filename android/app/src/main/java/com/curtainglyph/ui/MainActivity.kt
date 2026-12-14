@@ -1,20 +1,14 @@
 package com.curtainglyph.ui
 
-import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
+import android.content.ServiceConnection
 import android.os.Bundle
 import android.os.IBinder
-import android.content.ServiceConnection
 import android.view.View
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.curtainglyph.CurtainGlyphApp
 import com.curtainglyph.databinding.ActivityMainBinding
@@ -28,6 +22,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Main activity showing curtain status and control buttons.
+ * Binds to MqttConnectionService while visible (onStart to onStop).
  */
 class MainActivity : AppCompatActivity() {
 
@@ -36,17 +31,7 @@ class MainActivity : AppCompatActivity() {
     
     private var mqttService: MqttConnectionService? = null
     private var isBound = false
-
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            startAndBindServiceIfReady()
-        } else {
-            // Still try to start - notification may not show but service can work
-            startAndBindServiceIfReady()
-        }
-    }
+    private var lastError: String? = null
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -82,59 +67,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        requestNotificationPermissionAndStart()
+        if (credentialsManager?.hasCredentials == true) {
+            bindToService()
+        }
     }
 
     override fun onStop() {
         super.onStop()
-        if (isBound) {
-            try {
-                unbindService(serviceConnection)
-            } catch (e: Exception) {
-                // Ignore
-            }
-            isBound = false
-        }
+        unbindFromService()
     }
 
     private fun checkForCrashLog() {
         if (CurtainGlyphApp.hasCrashLog(this)) {
             startActivity(Intent(this, CrashReportActivity::class.java))
-        }
-    }
-
-    private fun requestNotificationPermissionAndStart() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            when {
-                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) 
-                    == PackageManager.PERMISSION_GRANTED -> {
-                    startAndBindServiceIfReady()
-                }
-                shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) -> {
-                    // Show explanation then request
-                    AlertDialog.Builder(this)
-                        .setTitle("Notification Permission")
-                        .setMessage("This app needs notification permission to run a background service for curtain control.")
-                        .setPositiveButton("Grant") { _, _ ->
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                        .setNegativeButton("Skip") { _, _ ->
-                            startAndBindServiceIfReady()
-                        }
-                        .show()
-                }
-                else -> {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
-        } else {
-            startAndBindServiceIfReady()
-        }
-    }
-
-    private fun startAndBindServiceIfReady() {
-        if (credentialsManager?.hasCredentials == true) {
-            startAndBindService()
         }
     }
 
@@ -158,6 +103,14 @@ class MainActivity : AppCompatActivity() {
         binding.buttonActivateToy.setOnClickListener {
             openGlyphToysManager()
         }
+
+        // Tap on connection status to retry
+        binding.cardStatus.setOnClickListener {
+            if (mqttService?.connectionState?.value != CurtainMqttClient.ConnectionState.CONNECTED) {
+                mqttService?.reconnect()
+                Toast.makeText(this, "Reconnecting...", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun checkCredentials() {
@@ -176,17 +129,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startAndBindService() {
+    private fun bindToService() {
         try {
             val intent = Intent(this, MqttConnectionService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
             bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         } catch (e: Exception) {
-            showError("Failed to start service: ${e.message}")
+            showError("Failed to bind service: ${e.message}")
+        }
+    }
+
+    private fun unbindFromService() {
+        if (isBound) {
+            try {
+                unbindService(serviceConnection)
+            } catch (e: Exception) {
+                // Ignore
+            }
+            isBound = false
+            mqttService = null
         }
     }
 
@@ -207,9 +167,9 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             service.errorMessage.collectLatest { error ->
-                if (error != null) {
+                if (error != null && error != lastError) {
+                    lastError = error
                     showError(error)
-                    service.clearError()
                 }
             }
         }
@@ -217,14 +177,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateConnectionUI(state: CurtainMqttClient.ConnectionState) {
         val (statusText, statusColor) = when (state) {
-            CurtainMqttClient.ConnectionState.CONNECTED -> 
+            CurtainMqttClient.ConnectionState.CONNECTED -> {
+                lastError = null  // Clear error on successful connect
                 "Connected" to getColor(android.R.color.holo_green_dark)
+            }
             CurtainMqttClient.ConnectionState.CONNECTING -> 
                 "Connecting..." to getColor(android.R.color.holo_orange_dark)
             CurtainMqttClient.ConnectionState.DISCONNECTED -> 
                 "Disconnected" to getColor(android.R.color.darker_gray)
-            CurtainMqttClient.ConnectionState.ERROR -> 
-                "Connection Error" to getColor(android.R.color.holo_red_dark)
+            CurtainMqttClient.ConnectionState.ERROR -> {
+                // Show last error in status if available
+                val errorText = lastError?.let { "Error: ${it.take(50)}" } ?: "Connection Error"
+                errorText to getColor(android.R.color.holo_red_dark)
+            }
         }
         
         binding.textConnectionStatus.text = statusText
@@ -236,6 +201,12 @@ class MainActivity : AppCompatActivity() {
         binding.buttonOpen.isEnabled = enabled
         binding.buttonStop.isEnabled = enabled
         binding.buttonClose.isEnabled = enabled
+        
+        // Show hint to tap for retry when in error state
+        if (state == CurtainMqttClient.ConnectionState.ERROR || 
+            state == CurtainMqttClient.ConnectionState.DISCONNECTED) {
+            binding.textConnectionStatus.text = statusText + "\n(tap to retry)"
+        }
     }
 
     private fun updateCurtainUI(state: CurtainState) {

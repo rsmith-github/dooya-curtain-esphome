@@ -1,31 +1,27 @@
 package com.curtainglyph.mqtt
 
-import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Binder
-import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
-import com.curtainglyph.R
 import com.curtainglyph.model.CurtainCommand
 import com.curtainglyph.model.CurtainState
-import com.curtainglyph.ui.MainActivity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Foreground service that maintains the MQTT connection.
- * Runs when the Glyph Toy is active or the app is in use.
+ * Bound service that maintains the MQTT connection.
+ * 
+ * Connection lifecycle:
+ * - Connects when first client binds (MainActivity or GlyphToyService)
+ * - Stays connected while any client is bound
+ * - Disconnects when all clients unbind
+ * 
+ * No foreground service needed - Android 14+ restricts FGS types
+ * and connectedDevice requires Bluetooth/USB permissions.
  */
 class MqttConnectionService : Service() {
 
@@ -34,8 +30,8 @@ class MqttConnectionService : Service() {
     
     private var credentialsManager: CredentialsManager? = null
     private var mqttClient: CurtainMqttClient? = null
+    private var bindCount = 0
     
-    // Expose state flows that are safe to access before onCreate
     private val _connectionState = MutableStateFlow(CurtainMqttClient.ConnectionState.DISCONNECTED)
     val connectionState: StateFlow<CurtainMqttClient.ConnectionState> = _connectionState.asStateFlow()
 
@@ -68,56 +64,53 @@ class MqttConnectionService : Service() {
                     _curtainState.value = state
                 }
             }
-            
-            createNotificationChannel()
+            scope.launch {
+                mqttClient?.lastError?.collect { error ->
+                    if (error != null) {
+                        _errorMessage.value = error
+                    }
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize service", e)
             _errorMessage.value = "Service initialization failed: ${e.message}"
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.i(TAG, "Service onStartCommand")
+    override fun onBind(intent: Intent?): IBinder {
+        Log.i(TAG, "Service onBind (bindCount was $bindCount)")
+        bindCount++
         
-        try {
-            // Create notification channel first (required before startForeground)
-            createNotificationChannel()
-            
-            // Check notification permission on Android 13+
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) 
-                    != PackageManager.PERMISSION_GRANTED) {
-                    Log.w(TAG, "POST_NOTIFICATIONS permission not granted")
-                    // Continue anyway - notification may not show but service can still run
-                }
-            }
-            
-            // Start foreground immediately to avoid ANR
-            startForeground(NOTIFICATION_ID, createNotification())
-            
-            // Connect to MQTT in background
-            scope.launch {
-                try {
-                    mqttClient?.connect()
-                } catch (e: Exception) {
-                    Log.e(TAG, "MQTT connect failed", e)
-                    _errorMessage.value = "Connection failed: ${e.message}"
-                    _connectionState.value = CurtainMqttClient.ConnectionState.ERROR
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "onStartCommand failed", e)
-            _errorMessage.value = "Service start failed: ${e.message}"
-            // Try to stop gracefully
-            stopSelf()
+        // Connect on first bind
+        if (bindCount == 1) {
+            connect()
         }
         
-        return START_STICKY
+        return binder
     }
 
-    override fun onBind(intent: Intent?): IBinder {
-        Log.i(TAG, "Service onBind")
-        return binder
+    override fun onUnbind(intent: Intent?): Boolean {
+        bindCount--
+        Log.i(TAG, "Service onUnbind (bindCount now $bindCount)")
+        
+        // Disconnect when last client unbinds
+        if (bindCount <= 0) {
+            bindCount = 0
+            disconnect()
+        }
+        
+        // Return true to receive onRebind calls
+        return true
+    }
+
+    override fun onRebind(intent: Intent?) {
+        Log.i(TAG, "Service onRebind (bindCount was $bindCount)")
+        bindCount++
+        
+        // Reconnect if needed
+        if (bindCount == 1 && _connectionState.value != CurtainMqttClient.ConnectionState.CONNECTED) {
+            connect()
+        }
     }
 
     override fun onDestroy() {
@@ -134,10 +127,25 @@ class MqttConnectionService : Service() {
     fun connect() {
         scope.launch {
             try {
+                _errorMessage.value = null
                 mqttClient?.connect()
             } catch (e: Exception) {
                 Log.e(TAG, "Connect failed", e)
                 _errorMessage.value = "Connection failed: ${e.message}"
+            }
+        }
+    }
+
+    fun reconnect() {
+        scope.launch {
+            try {
+                _errorMessage.value = null
+                mqttClient?.disconnect()
+                delay(500)
+                mqttClient?.connect()
+            } catch (e: Exception) {
+                Log.e(TAG, "Reconnect failed", e)
+                _errorMessage.value = "Reconnection failed: ${e.message}"
             }
         }
     }
@@ -165,45 +173,7 @@ class MqttConnectionService : Service() {
         _errorMessage.value = null
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Curtain Control",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "MQTT connection for curtain control"
-                setShowBadge(false)
-            }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.createNotificationChannel(channel)
-        }
-    }
-
-    private fun createNotification(): Notification {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Curtain Control")
-            .setContentText("Connected to curtain system")
-            .setSmallIcon(R.drawable.ic_curtain)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
-    }
-
     companion object {
         private const val TAG = "MqttConnectionService"
-        private const val CHANNEL_ID = "curtain_mqtt_channel"
-        private const val NOTIFICATION_ID = 1
     }
 }
