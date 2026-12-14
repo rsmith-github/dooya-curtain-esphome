@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -38,7 +39,7 @@ class CurtainGlyphToyService : LifecycleService() {
     private var mqttService: MqttConnectionService? = null
     private var isBound = false
     
-    private lateinit var animator: GlyphAnimator
+    private var animator: GlyphAnimator? = null
     
     private var animationJob: Job? = null
     private var movementStartTime: Long = 0
@@ -46,8 +47,12 @@ class CurtainGlyphToyService : LifecycleService() {
     private val glyphCallback = object : GlyphMatrixManager.Callback {
         override fun onServiceConnected(name: ComponentName?) {
             Log.i(TAG, "Glyph service connected")
-            glyphManager?.register(Glyph.DEVICE_23112)
-            startAnimationLoop()
+            try {
+                glyphManager?.register(Glyph.DEVICE_23112)
+                startAnimationLoop()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to register with Glyph", e)
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -57,12 +62,14 @@ class CurtainGlyphToyService : LifecycleService() {
 
     private val mqttConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            mqttService = (service as MqttConnectionService.LocalBinder).getService()
-            isBound = true
-            Log.i(TAG, "MQTT service bound")
-            
-            // Start observing state changes
-            observeState()
+            try {
+                mqttService = (service as MqttConnectionService.LocalBinder).getService()
+                isBound = true
+                Log.i(TAG, "MQTT service bound")
+                observeState()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to bind MQTT service", e)
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -75,21 +82,24 @@ class CurtainGlyphToyService : LifecycleService() {
     // Handler for Glyph Button events
     private val serviceHandler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
-            when (msg.what) {
-                GlyphToy.MSG_GLYPH_TOY -> {
-                    val bundle = msg.data
-                    val event = bundle.getString(GlyphToy.MSG_GLYPH_TOY_DATA)
-                    Log.d(TAG, "Glyph event: $event")
-                    
-                    when (event) {
-                        GlyphToy.EVENT_CHANGE -> {
-                            // Long press - toggle curtain
-                            handleToggle()
+            try {
+                when (msg.what) {
+                    GlyphToy.MSG_GLYPH_TOY -> {
+                        val bundle = msg.data
+                        val event = bundle?.getString(GlyphToy.MSG_GLYPH_TOY_DATA)
+                        Log.d(TAG, "Glyph event: $event")
+                        
+                        when (event) {
+                            GlyphToy.EVENT_CHANGE -> {
+                                // Long press - toggle curtain
+                                handleToggle()
+                            }
                         }
-                        // Could handle EVENT_ACTION_DOWN/UP for hold gestures
                     }
+                    else -> super.handleMessage(msg)
                 }
-                else -> super.handleMessage(msg)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error handling Glyph message", e)
             }
         }
     }
@@ -98,19 +108,27 @@ class CurtainGlyphToyService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
-        animator = GlyphAnimator(this)
-        Log.i(TAG, "Toy service created")
+        try {
+            animator = GlyphAnimator(this)
+            Log.i(TAG, "Toy service created")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to create animator", e)
+        }
     }
 
     override fun onBind(intent: Intent): IBinder? {
         super.onBind(intent)
         Log.i(TAG, "Toy service bound")
         
-        // Initialize Glyph Matrix
-        initGlyphManager()
-        
-        // Start MQTT service and bind to it
-        startMqttService()
+        try {
+            // Initialize Glyph Matrix
+            initGlyphManager()
+            
+            // Start MQTT service and bind to it
+            startMqttService()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error during onBind", e)
+        }
         
         return serviceMessenger.binder
     }
@@ -118,45 +136,78 @@ class CurtainGlyphToyService : LifecycleService() {
     override fun onUnbind(intent: Intent?): Boolean {
         Log.i(TAG, "Toy service unbound")
         
-        // Stop animation
-        animationJob?.cancel()
-        
-        // Clear the matrix
-        glyphManager?.turnOff()
-        
-        // Cleanup Glyph
-        glyphManager?.unInit()
-        glyphManager = null
-        
-        // Unbind from MQTT service (but don't stop it - leave connection for quick reconnect)
-        if (isBound) {
-            unbindService(mqttConnection)
-            isBound = false
+        try {
+            // Stop animation
+            animationJob?.cancel()
+            animationJob = null
+            
+            // Clear the matrix
+            try {
+                glyphManager?.turnOff()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error turning off Glyph", e)
+            }
+            
+            // Cleanup Glyph
+            try {
+                glyphManager?.unInit()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error uninitializing Glyph", e)
+            }
+            glyphManager = null
+            
+            // Unbind from MQTT service
+            if (isBound) {
+                try {
+                    unbindService(mqttConnection)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error unbinding MQTT service", e)
+                }
+                isBound = false
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error during onUnbind", e)
         }
         
         return false
     }
 
     private fun initGlyphManager() {
-        glyphManager = GlyphMatrixManager.getInstance(applicationContext)
-        glyphManager?.init(glyphCallback)
+        try {
+            glyphManager = GlyphMatrixManager.getInstance(applicationContext)
+            glyphManager?.init(glyphCallback)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to init GlyphManager", e)
+        }
     }
 
     private fun startMqttService() {
-        val intent = Intent(this, MqttConnectionService::class.java)
-        startForegroundService(intent)
-        bindService(intent, mqttConnection, Context.BIND_AUTO_CREATE)
+        try {
+            val intent = Intent(this, MqttConnectionService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            bindService(intent, mqttConnection, Context.BIND_AUTO_CREATE)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start MQTT service", e)
+        }
     }
 
     private fun observeState() {
         lifecycleScope.launch {
-            mqttService?.curtainState?.collectLatest { state ->
-                // Track movement start for animation
-                if (state.isMoving && movementStartTime == 0L) {
-                    movementStartTime = System.currentTimeMillis()
-                } else if (!state.isMoving) {
-                    movementStartTime = 0
+            try {
+                mqttService?.curtainState?.collectLatest { state ->
+                    // Track movement start for animation
+                    if (state.isMoving && movementStartTime == 0L) {
+                        movementStartTime = System.currentTimeMillis()
+                    } else if (!state.isMoving) {
+                        movementStartTime = 0
+                    }
                 }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error observing state", e)
             }
         }
     }
@@ -165,7 +216,11 @@ class CurtainGlyphToyService : LifecycleService() {
         animationJob?.cancel()
         animationJob = lifecycleScope.launch {
             while (true) {
-                updateGlyphDisplay()
+                try {
+                    updateGlyphDisplay()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error updating display", e)
+                }
                 delay(100) // 10 FPS refresh rate
             }
         }
@@ -174,17 +229,23 @@ class CurtainGlyphToyService : LifecycleService() {
     private fun updateGlyphDisplay() {
         val service = mqttService ?: return
         val manager = glyphManager ?: return
+        val anim = animator ?: return
 
         val state = service.curtainState.value
         val connectionState = service.connectionState.value
 
-        val bitmap: Bitmap = when {
-            state.isMoving -> {
-                animator.createMovingFrame(state, movementStartTime, System.currentTimeMillis())
+        val bitmap: Bitmap = try {
+            when {
+                state.isMoving -> {
+                    anim.createMovingFrame(state, movementStartTime, System.currentTimeMillis())
+                }
+                else -> {
+                    anim.createCurtainFrame(state, connectionState)
+                }
             }
-            else -> {
-                animator.createCurtainFrame(state, connectionState)
-            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error creating frame", e)
+            return
         }
 
         displayBitmap(manager, bitmap)
@@ -210,26 +271,34 @@ class CurtainGlyphToyService : LifecycleService() {
     }
 
     private fun handleToggle() {
-        val service = mqttService ?: return
-        val state = service.curtainState.value
+        try {
+            val service = mqttService ?: return
+            val state = service.curtainState.value
 
-        // Show confirmation flash
-        showFlash()
+            // Show confirmation flash
+            showFlash()
 
-        // Determine and send command using pure toggle logic
-        val command = CurtainToggleLogic.determineToggleCommand(state)
-        Log.i(TAG, "Toggle: state=$state, sending=$command")
-        
-        service.sendCommand(command)
+            // Determine and send command using pure toggle logic
+            val command = CurtainToggleLogic.determineToggleCommand(state)
+            Log.i(TAG, "Toggle: state=$state, sending=$command")
+            
+            service.sendCommand(command)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error handling toggle", e)
+        }
     }
 
     private fun showFlash() {
         lifecycleScope.launch {
-            val manager = glyphManager ?: return@launch
-            val flashBitmap = animator.createFlashFrame()
-            displayBitmap(manager, flashBitmap)
-            delay(GlyphAnimator.FLASH_DURATION_MS)
-            // Normal display will resume in next animation loop
+            try {
+                val manager = glyphManager ?: return@launch
+                val anim = animator ?: return@launch
+                val flashBitmap = anim.createFlashFrame()
+                displayBitmap(manager, flashBitmap)
+                delay(GlyphAnimator.FLASH_DURATION_MS)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error showing flash", e)
+            }
         }
     }
 
