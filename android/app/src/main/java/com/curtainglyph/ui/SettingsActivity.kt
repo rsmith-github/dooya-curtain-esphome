@@ -13,14 +13,20 @@ import com.curtainglyph.mqtt.MqttTopics
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
-    private lateinit var credentialsManager: CredentialsManager
+    private var credentialsManager: CredentialsManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        credentialsManager = CredentialsManager(this)
+        try {
+            credentialsManager = CredentialsManager.create(this)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Failed to initialize: ${e.message}", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
 
         setupUI()
         loadCurrentSettings()
@@ -45,13 +51,23 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun loadCurrentSettings() {
-        binding.editBroker.setText(credentialsManager.broker)
-        binding.editPort.setText(credentialsManager.port.toString())
-        binding.editUsername.setText(credentialsManager.username)
-        binding.editPassword.setText(credentialsManager.password)
+        val creds = credentialsManager ?: return
+        binding.editBroker.setText(creds.broker)
+        binding.editPort.setText(creds.port.toString())
+        binding.editUsername.setText(creds.username)
+        binding.editPassword.setText(creds.password)
+        
+        // Note: If encryption failed, credentials are stored unencrypted
+        // This is logged but not shown in UI to avoid confusion
     }
 
     private fun saveSettings() {
+        val creds = credentialsManager
+        if (creds == null) {
+            Toast.makeText(this, "Settings not available", Toast.LENGTH_SHORT).show()
+            return
+        }
+
         val broker = binding.editBroker.text.toString().trim()
         val portStr = binding.editPort.text.toString().trim()
         val username = binding.editUsername.text.toString().trim()
@@ -80,13 +96,17 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         // Save credentials
-        credentialsManager.broker = broker
-        credentialsManager.port = port
-        credentialsManager.username = username
-        credentialsManager.password = password
+        try {
+            creds.broker = broker
+            creds.port = port
+            creds.username = username
+            creds.password = password
 
-        Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
-        finish()
+            Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
+            finish()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Failed to save: ${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun resetToDefaults() {

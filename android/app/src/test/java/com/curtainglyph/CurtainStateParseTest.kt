@@ -24,6 +24,7 @@ class CurtainStateParseTest {
         assertTrue(state.positionKnown)
         assertEquals(CurtainState.Movement.STOPPED, state.movement)
         assertTrue(state.online)
+        assertTrue(state.isFresh) // defaults to true
     }
 
     @Test
@@ -179,5 +180,116 @@ class CurtainStateParseTest {
             availability = "online"
         )
         assertEquals(100, state.position)
+    }
+
+    // --- Fresh/Stale state tests ---
+
+    @Test
+    fun `isFresh defaults to true in parse`() {
+        val state = CurtainState.parse(
+            position = "50",
+            positionKnown = "true",
+            movement = "stopped",
+            availability = "online"
+        )
+        assertTrue(state.isFresh)
+    }
+
+    @Test
+    fun `isFresh can be set to false`() {
+        val state = CurtainState.parse(
+            position = "50",
+            positionKnown = "true",
+            movement = "stopped",
+            availability = "online",
+            isFresh = false
+        )
+        assertFalse(state.isFresh)
+    }
+
+    @Test
+    fun `markStale sets isFresh to false`() {
+        val fresh = CurtainState.parse(
+            position = "50",
+            positionKnown = "true",
+            movement = "stopped",
+            availability = "online",
+            isFresh = true
+        )
+        assertTrue(fresh.isFresh)
+        
+        val stale = fresh.markStale()
+        assertFalse(stale.isFresh)
+        // Other fields unchanged
+        assertEquals(50, stale.position)
+        assertTrue(stale.online)
+    }
+
+    // --- Estimated position tests ---
+
+    @Test
+    fun `displayPosition returns real position when fresh`() {
+        val state = CurtainState.parse(
+            position = "75",
+            positionKnown = "true",
+            movement = "stopped",
+            availability = "online",
+            isFresh = true
+        )
+        assertEquals(75, state.displayPosition)
+        assertFalse(state.isEstimated)
+    }
+
+    @Test
+    fun `displayPosition returns real position when stopped even if stale`() {
+        val state = CurtainState.parse(
+            position = "75",
+            positionKnown = "true",
+            movement = "stopped",
+            availability = "online",
+            isFresh = false
+        )
+        assertEquals(75, state.displayPosition)
+        assertFalse(state.isEstimated)
+    }
+
+    @Test
+    fun `displayPosition returns estimated position when stale and moving`() {
+        val state = CurtainState.parse(
+            position = "50",
+            positionKnown = "true",
+            movement = "opening",
+            availability = "online",
+            isFresh = false
+        ).withEstimate(estimated = 65, startPosition = 50)
+        
+        assertEquals(65, state.displayPosition)
+        assertTrue(state.isEstimated)
+    }
+
+    @Test
+    fun `isEstimated is false when no estimate set`() {
+        val state = CurtainState.parse(
+            position = "50",
+            positionKnown = "true",
+            movement = "opening",
+            availability = "online",
+            isFresh = false
+        )
+        assertFalse(state.isEstimated)
+        assertEquals(50, state.displayPosition) // falls back to real position
+    }
+
+    @Test
+    fun `withEstimate preserves movement start position`() {
+        val state = CurtainState.parse(
+            position = "30",
+            positionKnown = "true",
+            movement = "opening",
+            availability = "online"
+        ).withEstimate(estimated = 45, startPosition = 30)
+        
+        assertEquals(30, state.movementStartPosition)
+        assertEquals(45, state.estimatedPosition)
     }
 }
