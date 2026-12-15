@@ -20,8 +20,10 @@ import kotlinx.coroutines.flow.asStateFlow
  * - Stays connected while any client is bound
  * - Disconnects when all clients unbind
  * 
- * No foreground service needed - Android 14+ restricts FGS types
- * and connectedDevice requires Bluetooth/USB permissions.
+ * Sync state:
+ * - On connect/reconnect, state is SYNCING until fresh retained messages arrive
+ * - After ~2s timeout or receiving messages, transitions to SYNCED
+ * - Toggle commands are blocked during SYNCING to prevent stale decisions
  */
 class MqttConnectionService : Service() {
 
@@ -31,6 +33,7 @@ class MqttConnectionService : Service() {
     private var credentialsManager: CredentialsManager? = null
     private var mqttClient: CurtainMqttClient? = null
     private var bindCount = 0
+    private var syncTimeoutJob: Job? = null
     
     private val _connectionState = MutableStateFlow(CurtainMqttClient.ConnectionState.DISCONNECTED)
     val connectionState: StateFlow<CurtainMqttClient.ConnectionState> = _connectionState.asStateFlow()
@@ -40,6 +43,13 @@ class MqttConnectionService : Service() {
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+    
+    private val _syncState = MutableStateFlow(CurtainMqttClient.SyncState.NOT_SYNCED)
+    val syncState: StateFlow<CurtainMqttClient.SyncState> = _syncState.asStateFlow()
+    
+    /** True if safe to act on curtain state (synced or timed out) */
+    val isSynced: Boolean
+        get() = _syncState.value == CurtainMqttClient.SyncState.SYNCED
 
     inner class LocalBinder : Binder() {
         fun getService(): MqttConnectionService = this@MqttConnectionService
@@ -71,9 +81,33 @@ class MqttConnectionService : Service() {
                     }
                 }
             }
+            scope.launch {
+                mqttClient?.syncState?.collect { state ->
+                    _syncState.value = state
+                    
+                    // Start sync timeout when entering SYNCING state
+                    if (state == CurtainMqttClient.SyncState.SYNCING) {
+                        startSyncTimeout()
+                    } else {
+                        syncTimeoutJob?.cancel()
+                    }
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize service", e)
             _errorMessage.value = "Service initialization failed: ${e.message}"
+        }
+    }
+    
+    private fun startSyncTimeout() {
+        syncTimeoutJob?.cancel()
+        syncTimeoutJob = scope.launch {
+            delay(SYNC_TIMEOUT_MS)
+            // If still syncing after timeout, force synced
+            if (_syncState.value == CurtainMqttClient.SyncState.SYNCING) {
+                Log.w(TAG, "Sync timeout - forcing synced state")
+                mqttClient?.forceSynced()
+            }
         }
     }
 
@@ -116,6 +150,7 @@ class MqttConnectionService : Service() {
     override fun onDestroy() {
         Log.i(TAG, "Service onDestroy")
         super.onDestroy()
+        syncTimeoutJob?.cancel()
         try {
             mqttClient?.disconnect()
         } catch (e: Exception) {
@@ -151,6 +186,7 @@ class MqttConnectionService : Service() {
     }
 
     fun disconnect() {
+        syncTimeoutJob?.cancel()
         try {
             mqttClient?.disconnect()
         } catch (e: Exception) {
@@ -175,5 +211,6 @@ class MqttConnectionService : Service() {
 
     companion object {
         private const val TAG = "MqttConnectionService"
+        private const val SYNC_TIMEOUT_MS = 2500L  // Max wait for retained messages
     }
 }

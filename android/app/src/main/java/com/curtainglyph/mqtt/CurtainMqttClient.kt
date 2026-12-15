@@ -19,7 +19,7 @@ import java.security.KeyStore
 /**
  * MQTT client for curtain control system.
  * Handles connection, subscription, and state updates.
- * All operations are wrapped in try-catch to prevent crashes.
+ * Tracks sync state to distinguish fresh data from stale cache.
  */
 class CurtainMqttClient(
     private val credentialsManager: CredentialsManager?
@@ -34,12 +34,20 @@ class CurtainMqttClient(
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
+    
+    private val _syncState = MutableStateFlow(SyncState.NOT_SYNCED)
+    val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
     // Cached state values from individual topic messages
     private var cachedPosition: String? = null
     private var cachedPositionKnown: String? = null
     private var cachedMovement: String? = null
     private var cachedAvailability: String? = null
+    
+    // Track when we connected and received first message
+    private var connectTimeMs: Long = 0
+    private var firstMessageReceivedMs: Long = 0
+    private var messagesReceivedSinceConnect = 0
 
     enum class ConnectionState {
         DISCONNECTED,
@@ -47,12 +55,21 @@ class CurtainMqttClient(
         CONNECTED,
         ERROR
     }
+    
+    enum class SyncState {
+        NOT_SYNCED,  // No fresh data since (re)connect
+        SYNCING,     // Connected, waiting for retained messages
+        SYNCED       // Fresh data received
+    }
 
     private val callback = object : MqttCallbackExtended {
         override fun connectionLost(cause: Throwable?) {
             Log.w(TAG, "Connection lost", cause)
             _connectionState.value = ConnectionState.DISCONNECTED
+            _syncState.value = SyncState.NOT_SYNCED
             _lastError.value = "Connection lost: ${cause?.message ?: "unknown reason"}"
+            // Mark current state as stale
+            _curtainState.value = _curtainState.value.markStale()
             updateCurtainState(online = false)
         }
 
@@ -70,33 +87,72 @@ class CurtainMqttClient(
 
         override fun connectComplete(reconnect: Boolean, serverURI: String?) {
             Log.i(TAG, "Connected to $serverURI (reconnect=$reconnect)")
+            connectTimeMs = System.currentTimeMillis()
+            messagesReceivedSinceConnect = 0
             _connectionState.value = ConnectionState.CONNECTED
+            _syncState.value = SyncState.SYNCING
             _lastError.value = null
+            
+            // Mark current state as stale until fresh data arrives
+            _curtainState.value = _curtainState.value.markStale()
+            
             subscribeToTopics()
         }
     }
 
     private fun handleMessage(topic: String, payload: String) {
+        val now = System.currentTimeMillis()
+        
         when (topic) {
             MqttTopics.CURTAIN_AVAILABILITY -> cachedAvailability = payload
             MqttTopics.CURTAIN_POSITION -> cachedPosition = payload
             MqttTopics.CURTAIN_POSITION_KNOWN -> cachedPositionKnown = payload
             MqttTopics.CURTAIN_MOVEMENT -> cachedMovement = payload
         }
-        updateCurtainState()
+        
+        // Track messages for sync state
+        messagesReceivedSinceConnect++
+        if (firstMessageReceivedMs == 0L) {
+            firstMessageReceivedMs = now
+        }
+        
+        // After receiving messages, consider synced
+        // (retained messages arrive quickly after subscribe)
+        if (_syncState.value == SyncState.SYNCING && messagesReceivedSinceConnect >= 2) {
+            Log.i(TAG, "Synced after $messagesReceivedSinceConnect messages")
+            _syncState.value = SyncState.SYNCED
+        }
+        
+        updateCurtainState(isFresh = true, timestamp = now)
     }
 
-    private fun updateCurtainState(online: Boolean? = null) {
+    private fun updateCurtainState(
+        online: Boolean? = null,
+        isFresh: Boolean = _syncState.value == SyncState.SYNCED,
+        timestamp: Long = System.currentTimeMillis()
+    ) {
         try {
             val newState = CurtainState.parse(
                 position = cachedPosition,
                 positionKnown = cachedPositionKnown,
                 movement = cachedMovement,
-                availability = online?.let { if (it) "online" else "offline" } ?: cachedAvailability
+                availability = online?.let { if (it) "online" else "offline" } ?: cachedAvailability,
+                isFresh = isFresh,
+                timestamp = timestamp
             )
             _curtainState.value = newState
         } catch (e: Exception) {
             Log.e(TAG, "Error updating curtain state", e)
+        }
+    }
+    
+    /** Force transition to synced state (e.g., after timeout) */
+    fun forceSynced() {
+        if (_syncState.value == SyncState.SYNCING) {
+            Log.i(TAG, "Force-synced after timeout")
+            _syncState.value = SyncState.SYNCED
+            // Mark current cached state as fresh enough to act on
+            _curtainState.value = _curtainState.value.copy(isFresh = true)
         }
     }
 
@@ -117,7 +173,13 @@ class CurtainMqttClient(
         }
 
         _connectionState.value = ConnectionState.CONNECTING
+        _syncState.value = SyncState.NOT_SYNCED
         _lastError.value = null
+        
+        // Reset sync tracking
+        connectTimeMs = 0
+        firstMessageReceivedMs = 0
+        messagesReceivedSinceConnect = 0
 
         try {
             // Disconnect existing client if any
@@ -200,6 +262,7 @@ class CurtainMqttClient(
 
     fun disconnect() {
         try {
+            _syncState.value = SyncState.NOT_SYNCED
             client?.disconnect()?.waitForCompletion(2000)
             client?.close()
             client = null

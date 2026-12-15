@@ -33,7 +33,11 @@ import kotlinx.coroutines.launch
  * and responds to long-press events to toggle curtain control.
  * 
  * Binds to MqttConnectionService while the toy is active (onBind to onUnbind).
- * No foreground service needed - connection is lifecycle-scoped.
+ * 
+ * Sync behavior:
+ * - On (re)connect, shows syncing spinner until fresh MQTT data arrives
+ * - Toggle is blocked during syncing to prevent stale decisions
+ * - Estimated positions during movement are visually marked as such
  */
 class CurtainGlyphToyService : LifecycleService() {
 
@@ -45,6 +49,7 @@ class CurtainGlyphToyService : LifecycleService() {
     
     private var animationJob: Job? = null
     private var movementStartTime: Long = 0
+    private var movementStartPosition: Int? = null
 
     private val glyphCallback = object : GlyphMatrixManager.Callback {
         override fun onServiceConnected(name: ComponentName?) {
@@ -203,8 +208,10 @@ class CurtainGlyphToyService : LifecycleService() {
                     // Track movement start for animation
                     if (state.isMoving && movementStartTime == 0L) {
                         movementStartTime = System.currentTimeMillis()
+                        movementStartPosition = state.position
                     } else if (!state.isMoving) {
                         movementStartTime = 0
+                        movementStartPosition = null
                     }
                 }
             } catch (e: Exception) {
@@ -231,19 +238,35 @@ class CurtainGlyphToyService : LifecycleService() {
         val service = mqttService
         val manager = glyphManager ?: return
         val anim = animator ?: return
+        val now = System.currentTimeMillis()
 
-        // If MQTT not connected yet, show disconnected state
+        // Get current states
         val state = service?.curtainState?.value ?: CurtainState.UNKNOWN
         val connectionState = service?.connectionState?.value 
             ?: CurtainMqttClient.ConnectionState.DISCONNECTED
+        val syncState = service?.syncState?.value
+            ?: CurtainMqttClient.SyncState.NOT_SYNCED
 
         val bitmap: Bitmap = try {
             when {
                 state.isMoving -> {
-                    anim.createMovingFrame(state, movementStartTime, System.currentTimeMillis())
+                    // Calculate estimated position for animation
+                    val elapsed = now - movementStartTime
+                    val progress = (elapsed.toFloat() / GlyphAnimator.TRAVEL_TIME_MS).coerceIn(0f, 1f)
+                    val startPos = movementStartPosition ?: state.position ?: 50
+                    val targetPos = when (state.movement) {
+                        CurtainState.Movement.OPENING -> 100
+                        CurtainState.Movement.CLOSING -> 0
+                        else -> startPos
+                    }
+                    val estimatedPos = (startPos + (targetPos - startPos) * progress).toInt()
+                    
+                    // Create state with estimate for display
+                    val displayState = state.withEstimate(estimatedPos, movementStartPosition)
+                    anim.createMovingFrame(displayState, movementStartTime, now)
                 }
                 else -> {
-                    anim.createCurtainFrame(state, connectionState)
+                    anim.createCurtainFrame(state, connectionState, syncState)
                 }
             }
         } catch (e: Exception) {
@@ -275,10 +298,30 @@ class CurtainGlyphToyService : LifecycleService() {
 
     private fun handleToggle() {
         try {
-            val service = mqttService ?: return
+            val service = mqttService
+            if (service == null) {
+                Log.w(TAG, "Toggle ignored: MQTT service not bound")
+                return
+            }
+            
+            // Block toggle during syncing
+            val syncState = service.syncState.value
+            if (syncState == CurtainMqttClient.SyncState.SYNCING) {
+                Log.w(TAG, "Toggle ignored: still syncing, waiting for fresh data")
+                // Show a brief indication that we're not ready
+                showSyncingFlash()
+                return
+            }
+            
+            if (syncState == CurtainMqttClient.SyncState.NOT_SYNCED) {
+                Log.w(TAG, "Toggle ignored: not synced (disconnected?)")
+                showSyncingFlash()
+                return
+            }
+
             val state = service.curtainState.value
 
-            // Show confirmation flash
+            // Show confirmation flash/ripple
             showFlash()
 
             // Determine and send command using pure toggle logic
@@ -296,11 +339,33 @@ class CurtainGlyphToyService : LifecycleService() {
             try {
                 val manager = glyphManager ?: return@launch
                 val anim = animator ?: return@launch
+                anim.notifyPress()
                 val flashBitmap = anim.createFlashFrame()
                 displayBitmap(manager, flashBitmap)
                 delay(GlyphAnimator.FLASH_DURATION_MS)
             } catch (e: Exception) {
                 Log.e(TAG, "Error showing flash", e)
+            }
+        }
+    }
+    
+    private fun showSyncingFlash() {
+        lifecycleScope.launch {
+            try {
+                val manager = glyphManager ?: return@launch
+                val anim = animator ?: return@launch
+                // Brief syncing spinner burst
+                for (i in 0..2) {
+                    val bitmap = anim.createCurtainFrame(
+                        CurtainState.UNKNOWN,
+                        CurtainMqttClient.ConnectionState.CONNECTED,
+                        CurtainMqttClient.SyncState.SYNCING
+                    )
+                    displayBitmap(manager, bitmap)
+                    delay(100)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error showing syncing flash", e)
             }
         }
     }
