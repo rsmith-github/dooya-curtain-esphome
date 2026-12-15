@@ -19,7 +19,7 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:layout_marginBottom="24dp">
+            android:layout_marginBottom="16dp">
 
             <TextView
                 android:layout_width="0dp"
@@ -40,6 +40,31 @@
                 app:tint="?android:textColorSecondary" />
 
         </LinearLayout>
+
+        <!-- Power Save Warning -->
+        <TextView
+            android:id="@+id/textPowerSaveWarning"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@android:color/holo_orange_dark"
+            android:padding="8dp"
+            android:text="Battery Saver is ON - connection may be unstable"
+            android:textColor="@android:color/white"
+            android:textSize="12sp"
+            android:gravity="center"
+            android:visibility="gone"
+            android:layout_marginBottom="8dp" />
+
+        <!-- Battery Optimization Hint -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/buttonBatteryOptimization"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Exempt from battery optimization"
+            android:textSize="12sp"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:visibility="gone"
+            android:layout_marginBottom="8dp" />
 
         <!-- No Credentials Card -->
         <com.google.android.material.card.MaterialCardView
@@ -97,7 +122,7 @@
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
-                    android:layout_marginBottom="12dp">
+                    android:layout_marginBottom="4dp">
 
                     <ImageView
                         android:id="@+id/indicatorConnection"
@@ -109,13 +134,47 @@
 
                     <TextView
                         android:id="@+id/textConnectionStatus"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_weight="1"
                         android:text="Disconnected"
                         android:textColor="@android:color/darker_gray"
                         android:textSize="14sp" />
 
                 </LinearLayout>
+
+                <!-- Connection Hint (tap to retry) -->
+                <TextView
+                    android:id="@+id/textConnectionHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Tap to retry connection"
+                    android:textSize="11sp"
+                    android:textColor="?android:textColorSecondary"
+                    android:visibility="gone"
+                    android:layout_marginBottom="4dp" />
+
+                <!-- Sync Status -->
+                <TextView
+                    android:id="@+id/textSyncStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Syncing state..."
+                    android:textSize="11sp"
+                    android:textColor="@android:color/holo_orange_dark"
+                    android:visibility="gone"
+                    android:layout_marginBottom="4dp" />
+
+                <!-- Last Error -->
+                <TextView
+                    android:id="@+id/textLastError"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text=""
+                    android:textSize="11sp"
+                    android:textColor="@android:color/holo_red_dark"
+                    android:visibility="gone"
+                    android:layout_marginBottom="8dp" />
 
                 <!-- Device Status -->
                 <TextView
@@ -155,6 +214,17 @@
                     android:text="Stopped"
                     android:textSize="14sp"
                     android:textColor="?android:textColorSecondary" />
+
+                <!-- Long press hint -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Long press status for connection log"
+                    android:textSize="10sp"
+                    android:textColor="?android:textColorSecondary"
+                    android:alpha="0.6"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center" />
 
             </LinearLayout>
 

@@ -2,6 +2,10 @@ package com.curtainglyph.mqtt
 
 import android.app.Service
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Binder
 import android.os.IBinder
 import android.util.Log
@@ -18,12 +22,9 @@ import kotlinx.coroutines.flow.asStateFlow
  * Connection lifecycle:
  * - Connects when first client binds (MainActivity or GlyphToyService)
  * - Stays connected while any client is bound
+ * - Auto-reconnects with exponential backoff on disconnect
+ * - Reconnects immediately when network becomes available
  * - Disconnects when all clients unbind
- * 
- * Sync state:
- * - On connect/reconnect, state is SYNCING until fresh retained messages arrive
- * - After ~2s timeout or receiving messages, transitions to SYNCED
- * - Toggle commands are blocked during SYNCING to prevent stale decisions
  */
 class MqttConnectionService : Service() {
 
@@ -34,6 +35,9 @@ class MqttConnectionService : Service() {
     private var mqttClient: CurtainMqttClient? = null
     private var bindCount = 0
     private var syncTimeoutJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     
     private val _connectionState = MutableStateFlow(CurtainMqttClient.ConnectionState.DISCONNECTED)
     val connectionState: StateFlow<CurtainMqttClient.ConnectionState> = _connectionState.asStateFlow()
@@ -46,6 +50,10 @@ class MqttConnectionService : Service() {
     
     private val _syncState = MutableStateFlow(CurtainMqttClient.SyncState.NOT_SYNCED)
     val syncState: StateFlow<CurtainMqttClient.SyncState> = _syncState.asStateFlow()
+    
+    /** Connection log for debugging */
+    val connectionLog: StateFlow<List<String>>
+        get() = mqttClient?.connectionLog ?: MutableStateFlow(emptyList())
     
     /** True if safe to act on curtain state (synced or timed out) */
     val isSynced: Boolean
@@ -63,10 +71,24 @@ class MqttConnectionService : Service() {
             credentialsManager = CredentialsManager.create(this)
             mqttClient = CurtainMqttClient(credentialsManager!!)
             
+            // Set up network connectivity listener
+            setupNetworkCallback()
+            
             // Forward state from MQTT client to our exposed flows
             scope.launch {
                 mqttClient?.connectionState?.collect { state ->
+                    Log.i(TAG, "Connection state: $state")
                     _connectionState.value = state
+                    
+                    // Start reconnect loop if disconnected while clients are bound
+                    if (state == CurtainMqttClient.ConnectionState.DISCONNECTED ||
+                        state == CurtainMqttClient.ConnectionState.ERROR) {
+                        if (bindCount > 0) {
+                            startReconnectLoop()
+                        }
+                    } else if (state == CurtainMqttClient.ConnectionState.CONNECTED) {
+                        stopReconnectLoop()
+                    }
                 }
             }
             scope.launch {
@@ -85,7 +107,6 @@ class MqttConnectionService : Service() {
                 mqttClient?.syncState?.collect { state ->
                     _syncState.value = state
                     
-                    // Start sync timeout when entering SYNCING state
                     if (state == CurtainMqttClient.SyncState.SYNCING) {
                         startSyncTimeout()
                     } else {
@@ -99,25 +120,85 @@ class MqttConnectionService : Service() {
         }
     }
     
+    private fun setupNetworkCallback() {
+        try {
+            connectivityManager = getSystemService(ConnectivityManager::class.java)
+            
+            networkCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    Log.i(TAG, "Network available")
+                    // Reconnect if we have clients and aren't connected
+                    if (bindCount > 0 && 
+                        _connectionState.value != CurtainMqttClient.ConnectionState.CONNECTED &&
+                        _connectionState.value != CurtainMqttClient.ConnectionState.CONNECTING) {
+                        scope.launch {
+                            Log.i(TAG, "Network available, triggering reconnect")
+                            mqttClient?.connect()
+                        }
+                    }
+                }
+                
+                override fun onLost(network: Network) {
+                    Log.i(TAG, "Network lost")
+                }
+            }
+            
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            
+            connectivityManager?.registerNetworkCallback(request, networkCallback!!)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to setup network callback", e)
+        }
+    }
+    
     private fun startSyncTimeout() {
         syncTimeoutJob?.cancel()
         syncTimeoutJob = scope.launch {
             delay(SYNC_TIMEOUT_MS)
-            // If still syncing after timeout, force synced
             if (_syncState.value == CurtainMqttClient.SyncState.SYNCING) {
                 Log.w(TAG, "Sync timeout - forcing synced state")
                 mqttClient?.forceSynced()
             }
         }
     }
+    
+    private fun startReconnectLoop() {
+        if (reconnectJob?.isActive == true) return
+        
+        mqttClient?.setShouldReconnect(true)
+        
+        reconnectJob = scope.launch {
+            Log.i(TAG, "Starting reconnect loop")
+            while (isActive && bindCount > 0) {
+                val client = mqttClient
+                if (client != null && client.canAttemptReconnect()) {
+                    Log.i(TAG, "Attempting reconnect...")
+                    client.connect()
+                }
+                delay(1000) // Check every second
+            }
+            Log.i(TAG, "Reconnect loop ended")
+        }
+    }
+    
+    private fun stopReconnectLoop() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+    }
 
     override fun onBind(intent: Intent?): IBinder {
         Log.i(TAG, "Service onBind (bindCount was $bindCount)")
         bindCount++
         
-        // Connect on first bind
-        if (bindCount == 1) {
-            connect()
+        // Always try to connect when binding
+        if (bindCount >= 1) {
+            mqttClient?.setShouldReconnect(true)
+            if (_connectionState.value != CurtainMqttClient.ConnectionState.CONNECTED &&
+                _connectionState.value != CurtainMqttClient.ConnectionState.CONNECTING) {
+                connect()
+            }
         }
         
         return binder
@@ -127,22 +208,24 @@ class MqttConnectionService : Service() {
         bindCount--
         Log.i(TAG, "Service onUnbind (bindCount now $bindCount)")
         
-        // Disconnect when last client unbinds
         if (bindCount <= 0) {
             bindCount = 0
+            stopReconnectLoop()
+            mqttClient?.setShouldReconnect(false)
             disconnect()
         }
         
-        // Return true to receive onRebind calls
-        return true
+        return true // Receive onRebind calls
     }
 
     override fun onRebind(intent: Intent?) {
         Log.i(TAG, "Service onRebind (bindCount was $bindCount)")
         bindCount++
         
-        // Reconnect if needed
-        if (bindCount == 1 && _connectionState.value != CurtainMqttClient.ConnectionState.CONNECTED) {
+        // Always reconnect on rebind if not connected
+        mqttClient?.setShouldReconnect(true)
+        if (_connectionState.value != CurtainMqttClient.ConnectionState.CONNECTED) {
+            Log.i(TAG, "Rebind: triggering reconnect")
             connect()
         }
     }
@@ -150,6 +233,15 @@ class MqttConnectionService : Service() {
     override fun onDestroy() {
         Log.i(TAG, "Service onDestroy")
         super.onDestroy()
+        
+        // Unregister network callback
+        try {
+            networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error unregistering network callback", e)
+        }
+        
+        stopReconnectLoop()
         syncTimeoutJob?.cancel()
         try {
             mqttClient?.disconnect()
@@ -184,8 +276,17 @@ class MqttConnectionService : Service() {
             }
         }
     }
+    
+    /** Trigger immediate reconnect attempt (e.g., from user action) */
+    fun triggerReconnect() {
+        scope.launch {
+            Log.i(TAG, "User-triggered reconnect")
+            mqttClient?.connect()
+        }
+    }
 
     fun disconnect() {
+        stopReconnectLoop()
         syncTimeoutJob?.cancel()
         try {
             mqttClient?.disconnect()
@@ -211,6 +312,6 @@ class MqttConnectionService : Service() {
 
     companion object {
         private const val TAG = "MqttConnectionService"
-        private const val SYNC_TIMEOUT_MS = 2500L  // Max wait for retained messages
+        private const val SYNC_TIMEOUT_MS = 2500L
     }
 }

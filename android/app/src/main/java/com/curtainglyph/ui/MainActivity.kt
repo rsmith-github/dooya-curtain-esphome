@@ -4,10 +4,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.View
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.curtainglyph.CurtainGlyphApp
@@ -32,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private var mqttService: MqttConnectionService? = null
     private var isBound = false
     private var lastError: String? = null
+    private var powerManager: PowerManager? = null
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -51,10 +57,10 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // Check for crash log first
+        powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+
         checkForCrashLog()
 
-        // Initialize credentials manager safely
         try {
             credentialsManager = CredentialsManager.create(this)
         } catch (e: Exception) {
@@ -70,17 +76,73 @@ class MainActivity : AppCompatActivity() {
         if (credentialsManager?.hasCredentials == true) {
             bindToService()
         }
+        checkPowerSaveMode()
     }
 
     override fun onStop() {
         super.onStop()
         unbindFromService()
     }
+    
+    override fun onResume() {
+        super.onResume()
+        checkPowerSaveMode()
+        checkBatteryOptimization()
+    }
 
     private fun checkForCrashLog() {
         if (CurtainGlyphApp.hasCrashLog(this)) {
             startActivity(Intent(this, CrashReportActivity::class.java))
         }
+    }
+    
+    private fun checkPowerSaveMode() {
+        val isPowerSave = powerManager?.isPowerSaveMode == true
+        if (isPowerSave) {
+            binding.textPowerSaveWarning?.visibility = View.VISIBLE
+            binding.textPowerSaveWarning?.text = "Battery Saver is ON - connection may be unstable"
+        } else {
+            binding.textPowerSaveWarning?.visibility = View.GONE
+        }
+    }
+    
+    private fun checkBatteryOptimization() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val packageName = packageName
+            val isIgnoring = powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+            
+            if (!isIgnoring) {
+                binding.buttonBatteryOptimization?.visibility = View.VISIBLE
+                binding.buttonBatteryOptimization?.setOnClickListener {
+                    showBatteryOptimizationDialog()
+                }
+            } else {
+                binding.buttonBatteryOptimization?.visibility = View.GONE
+            }
+        }
+    }
+    
+    private fun showBatteryOptimizationDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Battery Optimization")
+            .setMessage("To keep the curtain connection reliable, consider exempting this app from battery optimization. This may help if the connection drops when the screen is off.")
+            .setPositiveButton("Open Settings") { _, _ ->
+                try {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    // Fallback to general battery settings
+                    try {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    } catch (e2: Exception) {
+                        Toast.makeText(this, "Could not open settings", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Not Now", null)
+            .show()
     }
 
     private fun setupUI() {
@@ -106,11 +168,39 @@ class MainActivity : AppCompatActivity() {
 
         // Tap on connection status to retry
         binding.cardStatus.setOnClickListener {
-            if (mqttService?.connectionState?.value != CurtainMqttClient.ConnectionState.CONNECTED) {
-                mqttService?.reconnect()
+            val state = mqttService?.connectionState?.value
+            if (state != CurtainMqttClient.ConnectionState.CONNECTED) {
+                mqttService?.triggerReconnect()
                 Toast.makeText(this, "Reconnecting...", Toast.LENGTH_SHORT).show()
             }
         }
+        
+        // Long press to show connection log
+        binding.cardStatus.setOnLongClickListener {
+            showConnectionLog()
+            true
+        }
+    }
+    
+    private fun showConnectionLog() {
+        val log = mqttService?.connectionLog?.value ?: emptyList()
+        val logText = if (log.isEmpty()) {
+            "No connection events logged"
+        } else {
+            log.joinToString("\n")
+        }
+        
+        AlertDialog.Builder(this)
+            .setTitle("Connection Log")
+            .setMessage(logText)
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Copy") { _, _ ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = android.content.ClipData.newPlainText("Connection Log", logText)
+                clipboard.setPrimaryClip(clip)
+                Toast.makeText(this, "Log copied", Toast.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     private fun checkCredentials() {
@@ -169,25 +259,38 @@ class MainActivity : AppCompatActivity() {
             service.errorMessage.collectLatest { error ->
                 if (error != null && error != lastError) {
                     lastError = error
-                    showError(error)
+                    updateErrorDisplay(error)
                 }
+            }
+        }
+        
+        lifecycleScope.launch {
+            service.syncState.collectLatest { state ->
+                updateSyncUI(state)
             }
         }
     }
 
     private fun updateConnectionUI(state: CurtainMqttClient.ConnectionState) {
+        val isPowerSave = powerManager?.isPowerSaveMode == true
+        
         val (statusText, statusColor) = when (state) {
             CurtainMqttClient.ConnectionState.CONNECTED -> {
-                lastError = null  // Clear error on successful connect
+                lastError = null
                 "Connected" to getColor(android.R.color.holo_green_dark)
             }
             CurtainMqttClient.ConnectionState.CONNECTING -> 
                 "Connecting..." to getColor(android.R.color.holo_orange_dark)
-            CurtainMqttClient.ConnectionState.DISCONNECTED -> 
-                "Disconnected" to getColor(android.R.color.darker_gray)
+            CurtainMqttClient.ConnectionState.DISCONNECTED -> {
+                val reason = when {
+                    isPowerSave -> "Disconnected (Battery Saver active)"
+                    lastError != null -> "Disconnected"
+                    else -> "Disconnected"
+                }
+                reason to getColor(android.R.color.darker_gray)
+            }
             CurtainMqttClient.ConnectionState.ERROR -> {
-                // Show last error in status if available
-                val errorText = lastError?.let { "Error: ${it.take(50)}" } ?: "Connection Error"
+                val errorText = lastError?.let { "Error: ${it.take(40)}" } ?: "Connection Error"
                 errorText to getColor(android.R.color.holo_red_dark)
             }
         }
@@ -196,35 +299,55 @@ class MainActivity : AppCompatActivity() {
         binding.textConnectionStatus.setTextColor(statusColor)
         binding.indicatorConnection.setColorFilter(statusColor)
 
-        // Enable controls only when connected
         val enabled = state == CurtainMqttClient.ConnectionState.CONNECTED
         binding.buttonOpen.isEnabled = enabled
         binding.buttonStop.isEnabled = enabled
         binding.buttonClose.isEnabled = enabled
         
-        // Show hint to tap for retry when in error state
         if (state == CurtainMqttClient.ConnectionState.ERROR || 
             state == CurtainMqttClient.ConnectionState.DISCONNECTED) {
-            binding.textConnectionStatus.text = statusText + "\n(tap to retry)"
+            binding.textConnectionHint?.visibility = View.VISIBLE
+            binding.textConnectionHint?.text = "Tap to retry connection"
+        } else {
+            binding.textConnectionHint?.visibility = View.GONE
         }
+    }
+    
+    private fun updateSyncUI(state: CurtainMqttClient.SyncState) {
+        when (state) {
+            CurtainMqttClient.SyncState.SYNCING -> {
+                binding.textSyncStatus?.visibility = View.VISIBLE
+                binding.textSyncStatus?.text = "Syncing state..."
+            }
+            else -> {
+                binding.textSyncStatus?.visibility = View.GONE
+            }
+        }
+    }
+    
+    private fun updateErrorDisplay(error: String) {
+        binding.textLastError?.visibility = View.VISIBLE
+        binding.textLastError?.text = error
+        
+        // Auto-hide after 10 seconds
+        binding.textLastError?.postDelayed({
+            binding.textLastError?.visibility = View.GONE
+        }, 10000)
     }
 
     private fun updateCurtainUI(state: CurtainState) {
-        // Position display
         binding.textPosition.text = when {
             !state.online -> "Offline"
             !state.positionKnown || state.position == null -> "Unknown"
             else -> "${state.position}%"
         }
 
-        // Movement status
         binding.textMovement.text = when (state.movement) {
             CurtainState.Movement.OPENING -> "Opening..."
             CurtainState.Movement.CLOSING -> "Closing..."
             CurtainState.Movement.STOPPED -> "Stopped"
         }
 
-        // Device availability
         binding.textDeviceStatus.text = if (state.online) "Device Online" else "Device Offline"
         binding.textDeviceStatus.setTextColor(
             if (state.online) getColor(android.R.color.holo_green_dark)
@@ -246,7 +369,6 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(intent)
         } catch (e: Exception) {
-            // Fallback: open Nothing settings
             try {
                 val intent = Intent(android.provider.Settings.ACTION_SETTINGS)
                 startActivity(intent)

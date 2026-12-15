@@ -37,6 +37,10 @@ class CurtainMqttClient(
     
     private val _syncState = MutableStateFlow(SyncState.NOT_SYNCED)
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+    
+    // Connection history for debugging
+    private val _connectionLog = MutableStateFlow<List<String>>(emptyList())
+    val connectionLog: StateFlow<List<String>> = _connectionLog.asStateFlow()
 
     // Cached state values from individual topic messages
     private var cachedPosition: String? = null
@@ -48,6 +52,11 @@ class CurtainMqttClient(
     private var connectTimeMs: Long = 0
     private var firstMessageReceivedMs: Long = 0
     private var messagesReceivedSinceConnect = 0
+    
+    // Reconnection state
+    @Volatile private var shouldReconnect = false
+    private var reconnectAttempts = 0
+    private var lastConnectAttemptMs: Long = 0
 
     enum class ConnectionState {
         DISCONNECTED,
@@ -61,16 +70,26 @@ class CurtainMqttClient(
         SYNCING,     // Connected, waiting for retained messages
         SYNCED       // Fresh data received
     }
+    
+    private fun log(message: String) {
+        val timestamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date())
+        val entry = "[$timestamp] $message"
+        Log.i(TAG, message)
+        _connectionLog.value = (_connectionLog.value + entry).takeLast(50)
+    }
 
     private val callback = object : MqttCallbackExtended {
         override fun connectionLost(cause: Throwable?) {
-            Log.w(TAG, "Connection lost", cause)
+            log("Connection lost: ${cause?.message ?: "unknown"}")
             _connectionState.value = ConnectionState.DISCONNECTED
             _syncState.value = SyncState.NOT_SYNCED
             _lastError.value = "Connection lost: ${cause?.message ?: "unknown reason"}"
-            // Mark current state as stale
             _curtainState.value = _curtainState.value.markStale()
             updateCurtainState(online = false)
+            
+            // Note: Paho auto-reconnect is enabled but we also track state
+            // If shouldReconnect is true, reconnectIfNeeded() will be called
         }
 
         override fun messageArrived(topic: String, message: MqttMessage) {
@@ -86,14 +105,13 @@ class CurtainMqttClient(
         override fun deliveryComplete(token: IMqttDeliveryToken?) {}
 
         override fun connectComplete(reconnect: Boolean, serverURI: String?) {
-            Log.i(TAG, "Connected to $serverURI (reconnect=$reconnect)")
+            log("Connected to $serverURI (reconnect=$reconnect)")
             connectTimeMs = System.currentTimeMillis()
             messagesReceivedSinceConnect = 0
+            reconnectAttempts = 0
             _connectionState.value = ConnectionState.CONNECTED
             _syncState.value = SyncState.SYNCING
             _lastError.value = null
-            
-            // Mark current state as stale until fresh data arrives
             _curtainState.value = _curtainState.value.markStale()
             
             subscribeToTopics()
@@ -110,16 +128,13 @@ class CurtainMqttClient(
             MqttTopics.CURTAIN_MOVEMENT -> cachedMovement = payload
         }
         
-        // Track messages for sync state
         messagesReceivedSinceConnect++
         if (firstMessageReceivedMs == 0L) {
             firstMessageReceivedMs = now
         }
         
-        // After receiving messages, consider synced
-        // (retained messages arrive quickly after subscribe)
         if (_syncState.value == SyncState.SYNCING && messagesReceivedSinceConnect >= 2) {
-            Log.i(TAG, "Synced after $messagesReceivedSinceConnect messages")
+            log("Synced after $messagesReceivedSinceConnect messages")
             _syncState.value = SyncState.SYNCED
         }
         
@@ -146,37 +161,74 @@ class CurtainMqttClient(
         }
     }
     
-    /** Force transition to synced state (e.g., after timeout) */
     fun forceSynced() {
         if (_syncState.value == SyncState.SYNCING) {
-            Log.i(TAG, "Force-synced after timeout")
+            log("Force-synced after timeout")
             _syncState.value = SyncState.SYNCED
-            // Mark current cached state as fresh enough to act on
             _curtainState.value = _curtainState.value.copy(isFresh = true)
         }
+    }
+    
+    /** Check if connected and working */
+    fun isConnected(): Boolean = client?.isConnected == true
+    
+    /** Enable/disable automatic reconnection attempts */
+    fun setShouldReconnect(enable: Boolean) {
+        shouldReconnect = enable
+        if (enable) {
+            log("Auto-reconnect enabled")
+        } else {
+            log("Auto-reconnect disabled")
+            reconnectAttempts = 0
+        }
+    }
+    
+    /** Calculate backoff delay for reconnection */
+    private fun getReconnectDelayMs(): Long {
+        // Exponential backoff: 1s, 2s, 4s, 8s, 15s max
+        val baseDelay = 1000L
+        val maxDelay = 15000L
+        val delay = (baseDelay * (1 shl reconnectAttempts.coerceAtMost(4))).coerceAtMost(maxDelay)
+        return delay
+    }
+    
+    /** Check if enough time has passed for a reconnect attempt */
+    fun canAttemptReconnect(): Boolean {
+        if (!shouldReconnect) return false
+        if (_connectionState.value == ConnectionState.CONNECTING) return false
+        if (_connectionState.value == ConnectionState.CONNECTED) return false
+        
+        val timeSinceLastAttempt = System.currentTimeMillis() - lastConnectAttemptMs
+        return timeSinceLastAttempt >= getReconnectDelayMs()
     }
 
     suspend fun connect() = withContext(Dispatchers.IO) {
         val creds = credentialsManager
         if (creds == null) {
-            Log.w(TAG, "No credentials manager")
+            log("No credentials manager")
             _connectionState.value = ConnectionState.ERROR
             _lastError.value = "Credentials not available"
             return@withContext
         }
 
         if (!creds.hasCredentials) {
-            Log.w(TAG, "No credentials configured")
+            log("No credentials configured")
             _connectionState.value = ConnectionState.ERROR
             _lastError.value = "Please configure MQTT credentials in Settings"
             return@withContext
         }
+        
+        // Check if already connected
+        if (client?.isConnected == true) {
+            log("Already connected, skipping connect")
+            return@withContext
+        }
 
+        lastConnectAttemptMs = System.currentTimeMillis()
         _connectionState.value = ConnectionState.CONNECTING
         _syncState.value = SyncState.NOT_SYNCED
         _lastError.value = null
         
-        // Reset sync tracking
         connectTimeMs = 0
         firstMessageReceivedMs = 0
         messagesReceivedSinceConnect = 0
@@ -184,8 +236,8 @@ class CurtainMqttClient(
         try {
             // Disconnect existing client if any
             try {
-                client?.disconnect()?.waitForCompletion(1000)
-                client?.close()
+                client?.disconnectForcibly(1000, 1000)
+                client?.close(true)
             } catch (e: Exception) {
                 Log.d(TAG, "Error closing previous client", e)
             }
@@ -196,7 +248,7 @@ class CurtainMqttClient(
             val serverUri = "ssl://$broker:$port"
             val clientId = "curtain-glyph-${UUID.randomUUID().toString().take(8)}"
 
-            Log.i(TAG, "Connecting to $serverUri as $clientId")
+            log("Connecting to $serverUri (attempt ${reconnectAttempts + 1})")
 
             client = MqttAsyncClient(serverUri, clientId, MemoryPersistence()).apply {
                 setCallback(callback)
@@ -206,36 +258,42 @@ class CurtainMqttClient(
                 userName = creds.username
                 password = creds.password.toCharArray()
                 isCleanSession = true
-                connectionTimeout = 30
-                keepAliveInterval = 60
+                connectionTimeout = 15
+                keepAliveInterval = 30
                 isAutomaticReconnect = true
                 socketFactory = getSSLSocketFactory()
+                // Set max reconnect delay for Paho's auto-reconnect
+                maxReconnectDelay = 15000
             }
 
-            client?.connect(options)?.waitForCompletion(30000)
-            Log.i(TAG, "Connected successfully")
+            client?.connect(options)?.waitForCompletion(20000)
+            log("Connected successfully")
+            reconnectAttempts = 0
 
         } catch (e: MqttSecurityException) {
-            Log.e(TAG, "Authentication failed", e)
+            log("Auth failed: ${e.message}")
             _connectionState.value = ConnectionState.ERROR
             _lastError.value = "Authentication failed: check username/password"
+            reconnectAttempts++
         } catch (e: MqttException) {
-            Log.e(TAG, "MQTT connection failed", e)
+            log("MQTT error: ${e.message}")
             _connectionState.value = ConnectionState.ERROR
             _lastError.value = "Connection failed: ${e.message}"
+            reconnectAttempts++
         } catch (e: Exception) {
-            Log.e(TAG, "Connection failed", e)
+            log("Error: ${e.message}")
             _connectionState.value = ConnectionState.ERROR
             _lastError.value = "Connection error: ${e.message}"
+            reconnectAttempts++
         }
     }
 
     private fun subscribeToTopics() {
         try {
             client?.subscribe(MqttTopics.CURTAIN_STATE_WILDCARD, 1)
-            Log.i(TAG, "Subscribed to ${MqttTopics.CURTAIN_STATE_WILDCARD}")
+            log("Subscribed to ${MqttTopics.CURTAIN_STATE_WILDCARD}")
         } catch (e: Exception) {
-            Log.e(TAG, "Subscribe failed", e)
+            log("Subscribe failed: ${e.message}")
             _lastError.value = "Subscribe failed: ${e.message}"
         }
     }
@@ -243,9 +301,9 @@ class CurtainMqttClient(
     suspend fun sendCommand(command: CurtainCommand) = withContext(Dispatchers.IO) {
         try {
             if (_connectionState.value != ConnectionState.CONNECTED) {
-                Log.w(TAG, "Not connected, cannot send command")
+                log("Not connected, cannot send ${command.payload}")
                 _lastError.value = "Not connected"
-                return@withContext
+                return@withContext false
             }
 
             val message = MqttMessage(command.payload.toByteArray()).apply {
@@ -253,21 +311,24 @@ class CurtainMqttClient(
                 isRetained = false
             }
             client?.publish(MqttTopics.CURTAIN_COMMAND, message)?.waitForCompletion(5000)
-            Log.i(TAG, "Sent command: ${command.payload}")
+            log("Sent: ${command.payload}")
+            return@withContext true
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to send command", e)
+            log("Send failed: ${e.message}")
             _lastError.value = "Command failed: ${e.message}"
+            return@withContext false
         }
     }
 
     fun disconnect() {
         try {
+            shouldReconnect = false
             _syncState.value = SyncState.NOT_SYNCED
-            client?.disconnect()?.waitForCompletion(2000)
-            client?.close()
+            client?.disconnectForcibly(1000, 1000)
+            client?.close(true)
             client = null
             _connectionState.value = ConnectionState.DISCONNECTED
-            Log.i(TAG, "Disconnected")
+            log("Disconnected")
         } catch (e: Exception) {
             Log.e(TAG, "Disconnect error", e)
         }
